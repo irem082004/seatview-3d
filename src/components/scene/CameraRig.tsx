@@ -3,28 +3,37 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import * as THREE from 'three';
-import { OVERVIEW_CAMERA, SeatData, ViewMode } from '../../data/venueLayout';
+import {
+  BookingStage,
+  SeatData,
+  TOP_DOWN_CAMERA,
+  ZONE_BY_ID,
+  ZoneId,
+} from '../../data/cinemaLayout';
 
 interface CameraRigProps {
-  viewMode: ViewMode;
+  stage: BookingStage;
+  activeZoneId: ZoneId;
   selectedSeat: SeatData | null;
 }
 
-const OVERVIEW_POS = new THREE.Vector3(...OVERVIEW_CAMERA.position);
-const OVERVIEW_TARGET = new THREE.Vector3(...OVERVIEW_CAMERA.target);
+const MAX_YAW = 1.26; // ~72 deg left/right head-look down the leather recliner row!
+const MIN_PITCH = -0.4;
+const MAX_PITCH = 0.45;
 
-const MAX_YAW = 0.84; // ~48 deg left/right head turn
-const MIN_PITCH = -0.44; // look down comfortably at balcony railing & orchestra
-const MAX_PITCH = 0.42; // look up comfortably at ceiling canopy / upper stage
-
-export function CameraRig({ viewMode, selectedSeat }: CameraRigProps) {
+export function CameraRig({
+  stage,
+  activeZoneId,
+  selectedSeat,
+}: CameraRigProps) {
   const { camera, gl } = useThree();
   const controlsRef = useRef<OrbitControlsImpl>(null);
 
-  const transitioningToOverview = useRef(false);
-  const prevViewMode = useRef<ViewMode>(viewMode);
+  const isGliding = useRef(true);
+  const goalPos = useRef(new THREE.Vector3(...TOP_DOWN_CAMERA.position));
+  const goalTarget = useRef(new THREE.Vector3(...TOP_DOWN_CAMERA.target));
 
-  // POV head-look offsets (mouse/touch drag)
+  // POV drag head-look refs
   const isDraggingRef = useRef(false);
   const lastPointerRef = useRef({ x: 0, y: 0 });
   const targetYawRef = useRef(0);
@@ -32,40 +41,48 @@ export function CameraRig({ viewMode, selectedSeat }: CameraRigProps) {
   const currentYawRef = useRef(0);
   const currentPitchRef = useRef(0);
 
-  // Reusable math objects (zero per-frame allocations)
-  const desiredPos = useRef(new THREE.Vector3());
+  // Reusable math vectors
   const baseDir = useRef(new THREE.Vector3());
   const targetEuler = useRef(new THREE.Euler(0, 0, 0, 'YXZ'));
   const targetQuat = useRef(new THREE.Quaternion());
   const seatEyeVec = useRef(new THREE.Vector3());
   const seatLookVec = useRef(new THREE.Vector3());
 
+  // Initialize camera to Stage 1 Top-Down architectural shot
   useEffect(() => {
-    camera.position.copy(OVERVIEW_POS);
+    camera.position.set(...TOP_DOWN_CAMERA.position);
     if (controlsRef.current) {
-      controlsRef.current.target.copy(OVERVIEW_TARGET);
+      controlsRef.current.target.set(...TOP_DOWN_CAMERA.target);
       controlsRef.current.update();
     }
   }, [camera]);
 
+  // Update camera choreography goal whenever Stage or Zone changes
   useEffect(() => {
-    if (prevViewMode.current === 'pov' && viewMode === 'overview') {
-      transitioningToOverview.current = true;
-    } else if (viewMode === 'pov') {
-      transitioningToOverview.current = false;
+    if (stage === 'zone') {
+      goalPos.current.set(...TOP_DOWN_CAMERA.position);
+      goalTarget.current.set(...TOP_DOWN_CAMERA.target);
+      isGliding.current = true;
+    } else if (stage === 'seat') {
+      const z = ZONE_BY_ID[activeZoneId];
+      goalPos.current.set(...z.seatCameraPosition);
+      goalTarget.current.set(...z.seatCameraTarget);
+      isGliding.current = true;
+    } else {
+      isGliding.current = false;
     }
-    prevViewMode.current = viewMode;
-  }, [viewMode]);
+  }, [stage, activeZoneId]);
 
-  // Smoothly re-center head-look toward stage when hopping to a new seat
+  // Smoothly recenter head-look when entering POV or switching seats
   useEffect(() => {
     targetYawRef.current = 0;
     targetPitchRef.current = 0;
-  }, [selectedSeat?.id, viewMode]);
+  }, [selectedSeat?.id, stage]);
 
-  // Mouse/touch drag head-look while seated in POV mode
+  // Mouse/touch drag head-look in POV mode
   useEffect(() => {
-    if (viewMode !== 'pov') {
+    const isPov = stage === 'pov' || stage === 'ticket';
+    if (!isPov) {
       isDraggingRef.current = false;
       return;
     }
@@ -84,7 +101,7 @@ export function CameraRig({ viewMode, selectedSeat }: CameraRigProps) {
       const dy = e.clientY - lastPointerRef.current.y;
       lastPointerRef.current = { x: e.clientX, y: e.clientY };
 
-      const sensitivity = 0.0028;
+      const sensitivity = 0.0032;
       targetYawRef.current = THREE.MathUtils.clamp(
         targetYawRef.current - dx * sensitivity,
         -MAX_YAW,
@@ -112,16 +129,18 @@ export function CameraRig({ viewMode, selectedSeat }: CameraRigProps) {
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
     };
-  }, [viewMode, gl]);
+  }, [stage, gl]);
 
   useFrame((_, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
     const persp = camera as THREE.PerspectiveCamera;
+    const isPov =
+      stage === 'pov' || stage === 'ticket' || stage === 'checkout';
 
-    if (viewMode === 'pov' && selectedSeat) {
-      const posAlpha = 1 - Math.exp(-5.4 * dt);
-      const rotAlpha = 1 - Math.exp(-6.2 * dt);
-      const headAlpha = 1 - Math.exp(-10.0 * dt);
+    if (isPov && selectedSeat) {
+      const posAlpha = 1 - Math.exp(-4.6 * dt);
+      const rotAlpha = 1 - Math.exp(-5.4 * dt);
+      const headAlpha = 1 - Math.exp(-9.0 * dt);
 
       currentYawRef.current = THREE.MathUtils.lerp(
         currentYawRef.current,
@@ -163,44 +182,46 @@ export function CameraRig({ viewMode, selectedSeat }: CameraRigProps) {
       return;
     }
 
-    // Overview architectural FOV
-    if (Math.abs(persp.fov - 50) > 0.05) {
-      const fovAlpha = 1 - Math.exp(-5.0 * dt);
-      persp.fov = THREE.MathUtils.lerp(persp.fov, 50, fovAlpha);
+    const desiredFov = stage === 'zone' ? 46 : 48;
+    if (Math.abs(persp.fov - desiredFov) > 0.05) {
+      persp.fov = THREE.MathUtils.lerp(
+        persp.fov,
+        desiredFov,
+        1 - Math.exp(-4.5 * dt)
+      );
       persp.updateProjectionMatrix();
     }
 
-    if (transitioningToOverview.current && controlsRef.current) {
-      const alpha = 1 - Math.exp(-4.8 * dt);
-      desiredPos.current.copy(OVERVIEW_POS);
-      camera.position.lerp(desiredPos.current, alpha);
-      controlsRef.current.target.lerp(OVERVIEW_TARGET, alpha);
+    if (isGliding.current && controlsRef.current) {
+      const alpha = 1 - Math.exp(-4.2 * dt);
+      camera.position.lerp(goalPos.current, alpha);
+      controlsRef.current.target.lerp(goalTarget.current, alpha);
       controlsRef.current.update();
 
       if (
-        camera.position.distanceTo(OVERVIEW_POS) < 0.08 &&
-        controlsRef.current.target.distanceTo(OVERVIEW_TARGET) < 0.08
+        camera.position.distanceTo(goalPos.current) < 0.06 &&
+        controlsRef.current.target.distanceTo(goalTarget.current) < 0.06
       ) {
-        transitioningToOverview.current = false;
+        isGliding.current = false;
       }
     }
   });
 
+  const orbitEnabled = stage === 'zone' || stage === 'seat';
+
   return (
     <OrbitControls
       ref={controlsRef}
-      enabled={viewMode === 'overview'}
+      enabled={orbitEnabled}
       enableDamping
       dampingFactor={0.07}
       enablePan={false}
-      minDistance={6.5}
-      maxDistance={17.5}
-      minPolarAngle={0.42}
-      maxPolarAngle={1.38}
-      minAzimuthAngle={-0.72}
-      maxAzimuthAngle={0.72}
+      minDistance={3.8}
+      maxDistance={16.5}
+      minPolarAngle={0.14}
+      maxPolarAngle={1.42}
       onStart={() => {
-        transitioningToOverview.current = false;
+        isGliding.current = false;
       }}
     />
   );
